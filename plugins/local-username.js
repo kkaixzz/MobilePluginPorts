@@ -138,7 +138,7 @@
   const plugin = {
     name: PLUGIN_NAME,
     description: "Set a local-only display name for your own Discord profile.",
-    version: "1.0.0",
+    version: "1.1.0",
     authors: [{ name: "MobilePluginPorts" }],
 
     onStart() {
@@ -161,6 +161,12 @@
       // current account on every call so startup timing cannot leave the plugin inert.
       if (typeof Users.getUser === "function") {
         patcher.after(PLUGIN_NAME, Users, "getUser", (_self, _args, result) =>
+          applyOverride(result, false)
+        );
+      }
+
+      if (typeof Users.getUserById === "function") {
+        patcher.after(PLUGIN_NAME, Users, "getUserById", (_self, _args, result) =>
           applyOverride(result, false)
         );
       }
