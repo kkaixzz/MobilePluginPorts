@@ -28,7 +28,12 @@
 
   function readSavedName() {
     try {
-      return cleanName(enmity?.settings?.get?.(NAME, "username", ""));
+      const raw = enmity?.settings?.get?.(NAME, "username", "");
+      const cleaned = cleanName(raw);
+      if (raw !== cleaned) {
+        try { enmity?.settings?.set?.(NAME, "username", cleaned); } catch (_) {}
+      }
+      return cleaned;
     } catch (error) {
       console.warn("[Local Username] Could not read saved name", error);
       return "";
