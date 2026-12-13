@@ -74,7 +74,7 @@
         }
         props.settings.set("username", next);
         setValue(next);
-        setStatus("Saved. Reload Discord to apply.");
+        setStatus("Saved. The new name should apply immediately; no reload needed.");
       } catch (error) {
         console.warn("[Local Username] Save failed", error);
         setStatus("Save failed");
@@ -85,7 +85,7 @@
     return h(RN.View, { style: { padding: 16 } },
       h(RN.Text, { style: { color: "#fff", fontSize: 18, fontWeight: "700", marginBottom: 8 } }, "Local Username"),
       h(RN.Text, { style: { color: "#b9bbbe", marginBottom: 12 } },
-        "Changes how your own nickname is shown in supported server views on this device. It does not change your Discord account name."
+        "Changes your own nickname in supported server views on this device. Updates apply immediately and do not change your Discord account name."
       ),
       h(RN.TextInput, {
         value,
@@ -119,12 +119,8 @@
       const tryInstall = () => {
         if (!started) return;
         try {
-          const override = readSavedName();
-          if (!override) {
-            console.log("[Local Username] No valid saved name; no patches installed.");
-            return;
-          }
-
+          // Install the hook even when the setting is currently empty. This lets a
+          // name saved later from the settings panel take effect without a reload.
           const Users = common?.Users;
           const currentUser = Users?.getCurrentUser?.();
           const currentUserId = typeof currentUser?.id === "string" ? currentUser.id : "";
@@ -149,7 +145,9 @@
               const userId = args[1];
               if (typeof userId !== "string" || userId !== currentUserId) return result;
               if (typeof result !== "string" && result !== undefined && result !== null) return result;
-              return override;
+              // Read the setting on every lookup so saves and edits apply live.
+              const override = readSavedName();
+              return override || result;
             } catch (error) {
               console.warn("[Local Username] getNick callback failed; keeping original value", error);
               return result;
