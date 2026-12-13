@@ -45,29 +45,31 @@
   const SettingsPanel = ({ settings: panelSettings }) => {
     if (!React || !RN) return null;
 
-    const [value, setValue] = React.useState(() => {
-      try {
-        return String(panelSettings?.get?.("username", "") ?? "");
-      } catch {
-        return "";
-      }
-    });
+    const [value, setValue] = React.useState("");
     const [status, setStatus] = React.useState("");
-    
+    const [pressed, setPressed] = React.useState(false);
+
+    React.useEffect(() => {
+      try {
+        setValue(String(panelSettings?.get?.("username", "") ?? ""));
+      } catch {
+        setValue("");
+      }
+    }, []);
+
     const save = () => {
       const next = String(value ?? "").trim().slice(0, 32);
       try {
-        if (typeof panelSettings?.set === "function") {
-          panelSettings.set("username", next);
-        } else {
-          setStatus("Could not save: settings storage unavailable");
+        if (!panelSettings || typeof panelSettings.set !== "function") {
+          setStatus("Settings storage unavailable");
           return;
         }
+        panelSettings.set("username", next);
         setValue(next);
         setStatus("Saved");
       } catch (error) {
         console.warn("[Local Username] Save failed:", error);
-        setStatus("Save failed — check Distra logs");
+        setStatus("Save failed");
       }
     };
 
@@ -105,29 +107,21 @@
       h(
         Pressable,
         {
+          onPressIn: () => setPressed(true),
+          onPressOut: () => setPressed(false),
           onPress: save,
-          accessibilityRole: "button",
-          accessibilityLabel: "Save local username",
-          style: ({ pressed }) => ({
+          style: {
             backgroundColor: pressed ? "#404fc4" : "#5865f2",
-            opacity: pressed ? 0.72 : 1,
-            transform: [{ scale: pressed ? 0.98 : 1 }],
-            paddingVertical: 12,
+            opacity: pressed ? 0.75 : 1,
+            paddingVertical: 11,
             paddingHorizontal: 14,
             borderRadius: 8,
             alignItems: "center"
-          })
+          }
         },
-        h(Text, { style: { color: "#ffffff", fontWeight: "700" } }, "Save")
+        h(Text, { style: { color: "#ffffff", fontWeight: "600" } }, "Save")
       ),
-      h(Text, {
-        accessibilityLiveRegion: "polite",
-        style: {
-          color: status === "Saved" ? "#57f287" : "#faa61a",
-          fontSize: 12,
-          minHeight: 16
-        }
-      }, status),
+      h(Text, { style: { color: status === "Saved" ? "#57f287" : "#faa61a", fontSize: 12 } }, status),
       h(Text, { style: { color: "#949ba4", fontSize: 12 } },
         "Leave the field empty and save to turn the override off."
       )
