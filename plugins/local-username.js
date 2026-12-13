@@ -14,8 +14,6 @@
   const patcher = globalThis.enmity?.patcher;
   const settings = globalThis.enmity?.settings;
 
-  let currentUserId = null;
-
   const getOverride = () => {
     try {
       return String(settings?.get(PLUGIN_NAME, "username", "") ?? "").trim();
@@ -24,15 +22,24 @@
     }
   };
 
-  const applyOverride = (user) => {
-    if (!user || !currentUserId || String(user.id) !== String(currentUserId)) {
-      return user;
+  const currentUserId = () => {
+    try {
+      const user = Users?.getCurrentUser?.();
+      return user?.id == null ? null : String(user.id);
+    } catch {
+      return null;
     }
+  };
+
+  const applyOverride = (user, isCurrentUserResult = false) => {
+    if (!user) return user;
+    const activeId = currentUserId();
+    if (!isCurrentUserResult && (!activeId || String(user.id) !== activeId)) return user;
 
     const username = getOverride();
     if (!username) return user;
 
-    // Return a copy. Never mutate Discord's cached user object.
+    // Copy the returned user object; do not mutate Discord's cached store.
     return {
       ...user,
       username,
@@ -140,34 +147,31 @@
         return;
       }
 
-      try {
-        const current = Users.getCurrentUser?.();
-        currentUserId = current?.id ? String(current.id) : null;
-      } catch {
-        currentUserId = null;
+      // Distra starts plugins before Discord's first UI render. Do not snapshot the
+      // current user here: the store may not have hydrated yet.
+      if (typeof Users.getCurrentUser === "function") {
+        patcher.after(PLUGIN_NAME, Users, "getCurrentUser", (_self, _args, result) =>
+          applyOverride(result, true)
+        );
+      } else {
+        console.warn("[Local Username] UserStore.getCurrentUser is unavailable.");
       }
 
-      if (!currentUserId) {
-        console.warn("[Local Username] Could not identify the current user.");
-        return;
-      }
-
-      patcher.after(PLUGIN_NAME, Users, "getCurrentUser", (_self, _args, result) =>
-        applyOverride(result)
-      );
-
+      // UserStore.getUser is used by many profile and message surfaces. Resolve the
+      // current account on every call so startup timing cannot leave the plugin inert.
       if (typeof Users.getUser === "function") {
-        patcher.after(PLUGIN_NAME, Users, "getUser", (_self, args, result) =>
-          applyOverride(result)
+        patcher.after(PLUGIN_NAME, Users, "getUser", (_self, _args, result) =>
+          applyOverride(result, false)
         );
       }
+
+      console.log("[Local Username] Started; waiting for current-user lookups.");
     },
 
     onStop() {
       try {
         patcher?.unpatchAll?.(PLUGIN_NAME);
       } catch {}
-      currentUserId = null;
     },
 
     getSettingsPanel: SettingsPanel
