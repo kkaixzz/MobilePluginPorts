@@ -108,61 +108,49 @@
   const plugin = {
     name: NAME,
     description: "Safely overrides your own server nickname locally without replacing Discord user objects.",
-    version: "1.4.0",
+    version: "1.5.0",
     authors: [{ name: "MobilePluginPorts" }],
 
     onStart() {
       if (started) return;
       started = true;
 
-      let attempts = 0;
-      const tryInstall = () => {
-        if (!started) return;
-        try {
-          // Install the hook even when the setting is currently empty. This lets a
-          // name saved later from the settings panel take effect without a reload.
-          const Users = common?.Users;
-          const currentUser = Users?.getCurrentUser?.();
-          const currentUserId = typeof currentUser?.id === "string" ? currentUser.id : "";
-          if (!currentUserId) {
-            attempts += 1;
-            if (attempts <= 10) {
-              retryTimer = setTimeout(tryInstall, 500);
-              return;
-            }
-            console.warn("[Local Username] User store did not hydrate; leaving saved name inactive.");
-            return;
-          }
-
-          const guildMembers = enmity?.modules?.getByProps?.("getNick", "getMember");
-          if (!guildMembers || typeof guildMembers.getNick !== "function" || typeof patcher?.after !== "function") {
-            throw new Error("GuildMemberStore.getNick or patcher.after unavailable");
-          }
-
-          patcher.after(NAME, guildMembers, "getNick", (_self, args, result) => {
-            try {
-              if (!Array.isArray(args) || args.length < 2) return result;
-              const userId = args[1];
-              if (typeof userId !== "string" || userId !== currentUserId) return result;
-              if (typeof result !== "string" && result !== undefined && result !== null) return result;
-              // Read the setting on every lookup so saves and edits apply live.
-              const override = readSavedName();
-              return override || result;
-            } catch (error) {
-              console.warn("[Local Username] getNick callback failed; keeping original value", error);
-              return result;
-            }
-          });
-
-          console.log("[Local Username] Safe nickname override installed.");
-        } catch (error) {
-          console.warn("[Local Username] Startup failed; disabling override for safety.", error);
-          try { patcher?.unpatchAll?.(NAME); } catch (_) {}
-          clearSavedName();
+      try {
+        // Distra's own displayName helper calls getNick(guildId, userId).
+        // Do not wait for UserStore hydration during startup: resolve the
+        // signed-in user at lookup time instead.
+        const guildMembers = enmity?.modules?.getByProps?.("getNick", "getMember");
+        if (!guildMembers || typeof guildMembers.getNick !== "function" || typeof patcher?.after !== "function") {
+          throw new Error("GuildMemberStore.getNick or patcher.after unavailable");
         }
-      };
 
-      tryInstall();
+        patcher.after(NAME, guildMembers, "getNick", (_self, args, result) => {
+          try {
+            if (!Array.isArray(args) || args.length < 2) return result;
+
+            const userId = args[1];
+            if (typeof userId !== "string" || !userId) return result;
+
+            // UserStore may hydrate after plugins start, so check it for each
+            // nickname lookup rather than capturing an empty ID at startup.
+            const currentUserId = common?.Users?.getCurrentUser?.()?.id;
+            if (typeof currentUserId !== "string" || userId !== currentUserId) return result;
+
+            if (typeof result !== "string" && result !== undefined && result !== null) return result;
+
+            const override = readSavedName();
+            return override || result;
+          } catch (error) {
+            console.warn("[Local Username] getNick callback failed; keeping original value", error);
+            return result;
+          }
+        });
+
+        console.log("[Local Username] Nickname lookup hook installed.");
+      } catch (error) {
+        console.warn("[Local Username] Startup failed; disabling override for safety.", error);
+        try { patcher?.unpatchAll?.(NAME); } catch (_) {}
+      }
     },
 
     onStop() {
