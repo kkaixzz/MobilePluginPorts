@@ -19,6 +19,7 @@
   const RN = common?.ReactNative;
   const patcher = enmity?.patcher;
   let started = false;
+  let retryTimer = null;
 
   function cleanName(value) {
     if (typeof value !== "string") return "";
@@ -109,52 +110,67 @@
       if (started) return;
       started = true;
 
-      try {
-        const override = readSavedName();
-        if (!override) {
-          console.log("[Local Username] No valid saved name; no patches installed.");
-          return;
-        }
-
-        const Users = common?.Users;
-        const currentUser = Users?.getCurrentUser?.();
-        const currentUserId = typeof currentUser?.id === "string" ? currentUser.id : "";
-        if (!currentUserId) {
-          console.warn("[Local Username] User store is not hydrated; skipping override for this launch.");
-          return;
-        }
-
-        const guildMembers = enmity?.modules?.getByProps?.("getNick", "getMember");
-        if (!guildMembers || typeof guildMembers.getNick !== "function" || typeof patcher?.after !== "function") {
-          throw new Error("GuildMemberStore.getNick or patcher.after unavailable");
-        }
-
-        patcher.after(NAME, guildMembers, "getNick", (_self, args, result) => {
-          try {
-            if (!Array.isArray(args) || args.length < 2) return result;
-            const userId = args[1];
-            if (typeof userId !== "string" || userId !== currentUserId) return result;
-            if (typeof result !== "string" && result !== undefined && result !== null) return result;
-            return override;
-          } catch (error) {
-            console.warn("[Local Username] getNick callback failed; keeping original value", error);
-            return result;
+      let attempts = 0;
+      const tryInstall = () => {
+        if (!started) return;
+        try {
+          const override = readSavedName();
+          if (!override) {
+            console.log("[Local Username] No valid saved name; no patches installed.");
+            return;
           }
-        });
 
-        console.log("[Local Username] Safe nickname override installed.");
-      } catch (error) {
-        console.warn("[Local Username] Startup failed; disabling override for safety.", error);
-        try { patcher?.unpatchAll?.(NAME); } catch (_) {}
-        clearSavedName();
-      }
+          const Users = common?.Users;
+          const currentUser = Users?.getCurrentUser?.();
+          const currentUserId = typeof currentUser?.id === "string" ? currentUser.id : "";
+          if (!currentUserId) {
+            attempts += 1;
+            if (attempts <= 10) {
+              retryTimer = setTimeout(tryInstall, 500);
+              return;
+            }
+            console.warn("[Local Username] User store did not hydrate; leaving saved name inactive.");
+            return;
+          }
+
+          const guildMembers = enmity?.modules?.getByProps?.("getNick", "getMember");
+          if (!guildMembers || typeof guildMembers.getNick !== "function" || typeof patcher?.after !== "function") {
+            throw new Error("GuildMemberStore.getNick or patcher.after unavailable");
+          }
+
+          patcher.after(NAME, guildMembers, "getNick", (_self, args, result) => {
+            try {
+              if (!Array.isArray(args) || args.length < 2) return result;
+              const userId = args[1];
+              if (typeof userId !== "string" || userId !== currentUserId) return result;
+              if (typeof result !== "string" && result !== undefined && result !== null) return result;
+              return override;
+            } catch (error) {
+              console.warn("[Local Username] getNick callback failed; keeping original value", error);
+              return result;
+            }
+          });
+
+          console.log("[Local Username] Safe nickname override installed.");
+        } catch (error) {
+          console.warn("[Local Username] Startup failed; disabling override for safety.", error);
+          try { patcher?.unpatchAll?.(NAME); } catch (_) {}
+          clearSavedName();
+        }
+      };
+
+      tryInstall();
     },
 
     onStop() {
+      started = false;
+      if (retryTimer !== null) {
+        try { clearTimeout(retryTimer); } catch (_) {}
+        retryTimer = null;
+      }
       try { patcher?.unpatchAll?.(NAME); } catch (error) {
         console.warn("[Local Username] Unpatch failed", error);
       }
-      started = false;
     },
 
     getSettingsPanel: SettingsPanel
