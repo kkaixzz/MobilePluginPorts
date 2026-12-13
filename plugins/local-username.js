@@ -1,19 +1,49 @@
 /**
- * Local Username — Distra / Enmity-compatible safe diagnostic build.
- * This build stores the requested local name but intentionally does not patch
- * Discord's user store. It is designed to stop the startup crash loop while
- * the correct display-name render path is identified.
+ * Local Username — conservative Distra / Enmity build.
+ *
+ * Safety choices:
+ * - Never clones or proxies Discord user objects.
+ * - Never patches UserStore.getCurrentUser or UserStore.getUser.
+ * - Overrides only GuildMemberStore.getNick, and only for the signed-in user.
+ * - Every patch callback returns the original result on uncertainty or error.
+ * - If startup setup fails, unpatches and clears the saved override.
  */
 (() => {
   "use strict";
 
   const NAME = "Local Username";
-  const common = globalThis.enmity?.modules?.common;
+  const MAX_LENGTH = 32;
+  const enmity = globalThis.enmity;
+  const common = enmity?.modules?.common;
   const React = common?.React;
   const RN = common?.ReactNative;
+  const patcher = enmity?.patcher;
+  let started = false;
+
+  function cleanName(value) {
+    if (typeof value !== "string") return "";
+    return value.trim().slice(0, MAX_LENGTH);
+  }
+
+  function readSavedName() {
+    try {
+      return cleanName(enmity?.settings?.get?.(NAME, "username", ""));
+    } catch (error) {
+      console.warn("[Local Username] Could not read saved name", error);
+      return "";
+    }
+  }
+
+  function clearSavedName() {
+    try {
+      enmity?.settings?.set?.(NAME, "username", "");
+    } catch (error) {
+      console.warn("[Local Username] Could not clear saved name", error);
+    }
+  }
 
   function SettingsPanel(props) {
-    if (!React || !RN?.View || !RN?.Text || !RN?.TextInput) return null;
+    if (!React?.createElement || !RN?.View || !RN?.Text || !RN?.TextInput) return null;
 
     const h = React.createElement;
     const [value, setValue] = React.useState("");
@@ -21,23 +51,24 @@
 
     React.useEffect(() => {
       try {
-        setValue(String(props?.settings?.get?.("username", "") ?? ""));
-      } catch (_) {
+        const stored = props?.settings?.get?.("username", "");
+        setValue(cleanName(stored));
+      } catch (error) {
+        console.warn("[Local Username] Settings panel read failed", error);
         setValue("");
       }
     }, []);
 
     const save = () => {
-      const next = String(value ?? "").trim().slice(0, 32);
+      const next = cleanName(value);
       try {
-        const store = props?.settings;
-        if (!store || typeof store.set !== "function") {
+        if (typeof props?.settings?.set !== "function") {
           setStatus("Settings storage unavailable");
           return;
         }
-        store.set("username", next);
+        props.settings.set("username", next);
         setValue(next);
-        setStatus("Saved. Display override is temporarily paused in this safe build.");
+        setStatus("Saved. Reload Discord to apply.");
       } catch (error) {
         console.warn("[Local Username] Save failed", error);
         setStatus("Save failed");
@@ -48,14 +79,15 @@
     return h(RN.View, { style: { padding: 16 } },
       h(RN.Text, { style: { color: "#fff", fontSize: 18, fontWeight: "700", marginBottom: 8 } }, "Local Username"),
       h(RN.Text, { style: { color: "#b9bbbe", marginBottom: 12 } },
-        "Your local name is saved on this device. The display override is paused while the startup crash is investigated."
+        "Changes how your own nickname is shown in supported server views on this device. It does not change your Discord account name."
       ),
       h(RN.TextInput, {
         value,
         onChangeText: text => { setValue(text); setStatus(""); },
         placeholder: "Enter a local username",
         placeholderTextColor: "#888",
-        maxLength: 32,
+        maxLength: MAX_LENGTH,
+        autoCapitalize: "none",
         style: { color: "#fff", backgroundColor: "#2b2d31", borderRadius: 8, padding: 12, marginBottom: 12 }
       }),
       Button ? h(Button, {
@@ -63,31 +95,78 @@
         style: { backgroundColor: "#5865f2", padding: 12, borderRadius: 8, alignItems: "center" }
       }, h(RN.Text, { style: { color: "#fff", fontWeight: "600" } }, "Save")) :
         h(RN.Text, { style: { color: "#faa61a" } }, "Save control unavailable in this client"),
-      h(RN.Text, { style: { color: status.startsWith("Saved") ? "#57f287" : "#faa61a", marginTop: 8 } }, status),
-      h(RN.Text, { style: { color: "#949ba4", fontSize: 12, marginTop: 8 } },
-        "This diagnostic version does not change Discord's rendered username yet."
-      )
+      h(RN.Text, { style: { color: status.startsWith("Saved") ? "#57f287" : "#faa61a", marginTop: 8 } }, status)
     );
   }
 
   const plugin = {
     name: NAME,
-    description: "Safely stores a local display-name preference while compatibility is investigated.",
-    version: "1.3.0",
+    description: "Safely overrides your own server nickname locally without replacing Discord user objects.",
+    version: "1.4.0",
     authors: [{ name: "MobilePluginPorts" }],
+
     onStart() {
-      // Intentionally no patches or UserStore calls in this diagnostic build.
-      console.log("[Local Username] Safe diagnostic build started; no runtime patches installed.");
+      if (started) return;
+      started = true;
+
+      try {
+        const override = readSavedName();
+        if (!override) {
+          console.log("[Local Username] No valid saved name; no patches installed.");
+          return;
+        }
+
+        const Users = common?.Users;
+        const currentUser = Users?.getCurrentUser?.();
+        const currentUserId = typeof currentUser?.id === "string" ? currentUser.id : "";
+        if (!currentUserId) {
+          console.warn("[Local Username] User store is not hydrated; skipping override for this launch.");
+          return;
+        }
+
+        const guildMembers = enmity?.modules?.getByProps?.("getNick", "getMember");
+        if (!guildMembers || typeof guildMembers.getNick !== "function" || typeof patcher?.after !== "function") {
+          throw new Error("GuildMemberStore.getNick or patcher.after unavailable");
+        }
+
+        patcher.after(NAME, guildMembers, "getNick", (_self, args, result) => {
+          try {
+            if (!Array.isArray(args) || args.length < 2) return result;
+            const userId = args[1];
+            if (typeof userId !== "string" || userId !== currentUserId) return result;
+            if (typeof result !== "string" && result !== undefined && result !== null) return result;
+            return override;
+          } catch (error) {
+            console.warn("[Local Username] getNick callback failed; keeping original value", error);
+            return result;
+          }
+        });
+
+        console.log("[Local Username] Safe nickname override installed.");
+      } catch (error) {
+        console.warn("[Local Username] Startup failed; disabling override for safety.", error);
+        try { patcher?.unpatchAll?.(NAME); } catch (_) {}
+        clearSavedName();
+      }
     },
+
     onStop() {
-      // No runtime patches to remove.
+      try { patcher?.unpatchAll?.(NAME); } catch (error) {
+        console.warn("[Local Username] Unpatch failed", error);
+      }
+      started = false;
     },
+
     getSettingsPanel: SettingsPanel
   };
 
   try {
-    globalThis.enmity?.plugins?.registerPlugin?.(plugin);
+    if (typeof enmity?.plugins?.registerPlugin !== "function") {
+      console.warn("[Local Username] Distra Enmity bridge unavailable; plugin not registered.");
+      return;
+    }
+    enmity.plugins.registerPlugin(plugin);
   } catch (error) {
-    console.warn("[Local Username] Registration failed", error);
+    console.warn("[Local Username] Registration failed; skipping plugin.", error);
   }
 })();
